@@ -226,3 +226,5 @@ __marimo__/
 data/
 results/
 .DS_Store
+# Backtest results are kept in the repo on purpose (user, 2026-12-02): monthly runs reuse them
+!backtests/**/*.csv
