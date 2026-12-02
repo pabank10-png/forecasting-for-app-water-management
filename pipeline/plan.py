@@ -88,8 +88,12 @@ SUM = "+sum"
 
 # Trained only in the monthly run (about 13 min per fit on CPU); daily runs reuse its latest forecast
 MONTHLY_ONLY = {f"{T1}/13_chronos2_finetune"}
-# Backtest refit interval in months (default 12); fewer refits keep slow models inside the job time limit
+# Backtest refit interval in origins. Task 1 (user, 2026-12-02): every origin (month), as the live forecast refits
+# every run; the backtest cells are kept in backtests/ so each monthly run only computes the new month. The
+# fine-tune stays at 36 (about 13 min per fit on CPU; never champion so far).
 REFIT_EVERY = {f"{T1}/13_chronos2_finetune": 36}
+# Task 1B origins are every 5 days; 73 origins = once a year (HBV and Chronos-2 exog are 1.5-2 h jobs already)
+REFIT_EVERY_DAILY = 73
 MODELS.update({m + SUM: v for m, v in list(MODELS.items()) if m.startswith(T1) and m not in MONTHLY_ONLY})
 RAIN_MODELS = {f"{T1B}/03_gr4j", f"{T1B}/04_hbv", f"{T1B}/08_hec_hms", f"{T1B}/05_lightgbm_daily", f"{T1B}/05_lightgbm_daily_soil", f"{T1B}/05_lightgbm_storm", f"{T1B}/06_lstm_seq2seq",
                f"{T1B}/07_chronos2_exog"}

@@ -1,6 +1,8 @@
 """Run one model for every site: forecast from today and, on monthly runs, the rolling backtest."""
+import os
 import time
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -9,7 +11,7 @@ from common import backtest
 from common.metrics import coverage, mae
 from common.registry import load
 
-from . import data_prep, plan
+from . import data_prep, fingerprint, plan
 
 warnings.filterwarnings("ignore")
 
@@ -20,6 +22,17 @@ M_FIRST, M_LAST, M_STEPS_SCORED = "2016-01-01", None, 3
 D_FIRST, D_EVERY, D_RAIN_END = "2016-01-01", 5, "2020-09-10"
 # Source test: archived forecast rain exists from about 2024; station rain fills the daily rain from May 2024
 S_FIRST, S_MIN_DAYS = "2024-06-01", 60
+
+# Backtest results kept in the repo (user, 2026-12-02): backtests/<task>/<model>/<site>.csv, one row per origin and
+# step with P10/P50/P90, the actual known at the run, and the origin's input hash. A monthly run reuses every
+# cell whose inputs and code did not change and computes only new origins (the new month), so the model can be
+# refitted at every origin, as the live forecast is, without recomputing ten years each month. The finish step
+# commits the new files to main; delete a file (or the folder) to make the next monthly run compute it again.
+ROOT = Path(__file__).resolve().parent.parent
+BT_DIR = ROOT / "backtests"
+BT_OUT = Path(os.environ.get("BT_CACHE_OUT") or BT_DIR)
+# stop refitting after this long in one job (the job limit is 300 min): later cells reuse the last fit, uncached
+JOB_T0, JOB_BUDGET_S = time.time(), float(os.environ.get("BT_BUDGET_MIN", "230")) * 60
 
 
 def _rows(fc, dates):
@@ -46,6 +59,39 @@ def _bt_json(bt, steps=None):
             "p90": [data_prep.clean(v) for v in b["p90"]]}
 
 
+def _cache_path(root, name, site):
+    task, model = plan.base(name).split("/")
+    return root / task / model / f"{site}.csv"
+
+
+def load_cache(name, site):
+    p = _cache_path(BT_DIR, name, site)
+    if not p.exists():
+        return {}
+    b = pd.read_csv(p).sort_values(["h", "step"])
+    return {h: tuple(g[q].to_numpy(float) for q in ("p10", "p50", "p90")) for h, g in b.groupby("h", sort=False)}
+
+
+def save_cache(name, site, bt):
+    """The cells of this run (cached or new, not the uncached late ones), with the actual known now."""
+    keep = bt[bt["h"].isin(set(bt.attrs.get("cache", {})))]
+    p = _cache_path(BT_OUT, name, site)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    out = keep.assign(origin=keep["origin"].astype(str).str[:10])[["origin", "step", "p10", "p50", "p90", "actual", "h"]]
+    out.round(4).to_csv(p, index=False)
+
+
+def cached_backtest(name, site, make, df, origins, horizon, future_cols=(), refit_every=1):
+    code = fingerprint.backtest_code(name)
+    bt = backtest.run(make, df, origins, horizon, future_cols=future_cols, refit_every=refit_every,
+                      cache=load_cache(name, site), code=code, deadline=JOB_T0 + JOB_BUDGET_S)
+    save_cache(name, site, bt)
+    info = {"origins": len(origins), "reused": bt.attrs["reused"], "computed": len(origins) - bt.attrs["reused"],
+            "late": bt.attrs["late"], "refit_every": refit_every}
+    print(f"{name} {site} backtest {info}", flush=True)
+    return bt, info
+
+
 def monthly_site(name, site, kind):
     mod, kw, h = load(plan.folder(name)), plan.kwargs(name), plan.HORIZON[(kind, plan.T1)]
     df = data_prep.monthly(site)
@@ -62,8 +108,8 @@ def monthly_site(name, site, kind):
         d = df["date"].astype(str).str[:10]
         origins = [i for i in df.index[:n_obs] if M_FIRST <= d[i] and (M_LAST is None or d[i] <= M_LAST)
                    and pd.notna(df["y"][i])]
-        bt = backtest.run(lambda: mod.Model(**kw), df.iloc[:n_obs], origins, 12,
-                          refit_every=plan.REFIT_EVERY.get(name, 12))
+        bt, out["bt_info"] = cached_backtest(name, site, lambda: mod.Model(**kw), df.iloc[:n_obs], origins, 12,
+                                             refit_every=plan.REFIT_EVERY.get(name, 1))
         out["score"] = _score(bt, M_STEPS_SCORED)
         out["bt"] = _bt_json(bt, M_STEPS_SCORED)
         out["bt12"] = _bt_json(bt)  # all 12 steps, for the fixed-in-January vs rolling sheet
@@ -164,7 +210,8 @@ def daily_site(name, site, kind, source_mae=None):
             d = hist["date"].astype(str).str[:10]
             origins = [i for i in hist.index[(d >= D_FIRST) & (d <= last)][::D_EVERY] if pd.notna(hist["y"][i])]
             fut = ("rain",) if rain else ()
-            bt = backtest.run(lambda: mod.Model(**kw), hist, origins, h, future_cols=fut, refit_every=73)
+            bt, out["bt_info"] = cached_backtest(name, site, lambda: mod.Model(**kw), hist, origins, h,
+                                                 future_cols=fut, refit_every=plan.REFIT_EVERY_DAILY)
             out["score"] = _score(bt)
             out["bt"] = _bt_json(bt)
     if scores:

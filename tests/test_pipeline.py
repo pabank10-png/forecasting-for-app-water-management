@@ -262,3 +262,37 @@ res = {champ: {"task": T, "agent": "foundation", "kind": "monthly", "sites": par
 finish.add_sums(res)
 assert len(res[champ + plan.SUM]["sites"]["THREE"]["bt12"]["key"]) == 36
 print("far months ok")
+
+# Backtest cache (2026-12-02): unchanged origins are reused, a changed past row recomputes from that row on,
+# and the actual is always read from the current data.
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+from common import backtest  # noqa: E402
+
+
+class Mean:
+    fits = 0
+
+    def fit(self, df):
+        Mean.fits += 1
+        self.m = float(df["y"].mean())
+        return self
+
+    def predict(self, df, horizon=1, future=None):
+        v = np.full(horizon, self.m)
+        return pd.DataFrame({"p10": v - 1, "p50": v, "p90": v + 1})
+
+
+df = pd.DataFrame({"date": pd.date_range("2010-01-31", periods=60, freq="ME"), "y": np.arange(60.0)})
+org = list(range(36, 60))
+b1 = backtest.run(Mean, df, org, 3, code="x")
+Mean.fits = 0
+b2 = backtest.run(Mean, df, org, 3, code="x", cache=b1.attrs["cache"])
+assert Mean.fits == 0 and b2.attrs["reused"] == len(org) and b2["p50"].equals(b1["p50"])
+df2 = df.copy()
+df2.loc[50, "y"] = 999.0  # a revised value at row 50: origins after it are recomputed
+b3 = backtest.run(Mean, df2, org, 3, code="x", cache=b1.attrs["cache"])
+assert b3.attrs["reused"] == 50 - 36 + 1 and Mean.fits == 60 - 51
+assert backtest.run(Mean, df, org, 3, code="y", cache=b1.attrs["cache"]).attrs["reused"] == 0  # code changed
+print("backtest cache ok")

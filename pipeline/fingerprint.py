@@ -45,6 +45,34 @@ def code(model):
     return _hash(*(f.relative_to(ROOT).as_posix().encode() + f.read_bytes() for f in files), plan.kwargs(model))
 
 
+def _common_used(files):
+    """common/*.py files the given files import, followed through common itself."""
+    import re
+    seen, todo = set(), list(files)
+    while todo:
+        text = todo.pop().read_text(encoding="utf-8", errors="ignore")
+        names = re.findall(r"^\s*from (?:common)?\.(\w+) import", text, re.M)
+        groups = re.findall(r"^\s*from (?:common|\.) import \(([^)]*)\)", text, re.M)
+        groups += re.findall(r"^\s*from (?:common|\.) import ([\w ,]+)$", text, re.M)
+        for grp in groups:
+            names += [n.split()[0] for n in grp.split(",") if n.strip()]
+        for n in names:
+            f = ROOT / "common" / f"{n}.py"
+            if f.exists() and f not in seen:
+                seen.add(f)
+                todo.append(f)
+    return sorted(seen)
+
+
+def backtest_code(model):
+    """Hash of the model's code and only the common helpers it imports (Task 2 work in common/ does not throw away
+    the Task 1 backtest cells), plus the backtest itself."""
+    own = sorted((ROOT / plan.folder(model)).rglob("*.py"))
+    files = own + _common_used(own + [ROOT / "common" / "backtest.py"]) + [ROOT / "common" / "backtest.py"]
+    files = sorted(set(files))
+    return _hash(*(f.relative_to(ROOT).as_posix().encode() + f.read_bytes() for f in files), plan.kwargs(model))
+
+
 def all_inputs(models):
     """{model: {site: hash}}"""
     out = {}

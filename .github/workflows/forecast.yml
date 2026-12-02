@@ -210,6 +210,8 @@ jobs:
           mkdir -p data && openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in dataset.enc | tar xzf - -C data && rm dataset.enc
           if [ -f rain7/rain7.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in rain7/rain7.enc -out data/forecasting/1-reservoir-inflow/data/raw/wn3_forecast_rain.json; fi
       - name: Run ${{ matrix.model }}
+        env:
+          BT_CACHE_OUT: results/backtests  # this run's backtest cells; the finish step commits them to backtests/
         run: python -m pipeline model --run-id "${{ needs.prepare.outputs.run_id }}" --kind "$KIND" --name "${{ matrix.model }}" --sites "${{ matrix.sites }}" --out results
       - name: Pack result (encrypted)
         if: always()
@@ -234,6 +236,8 @@ jobs:
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.run_id != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write  # commits the backtest results to backtests/ on monthly runs
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -265,6 +269,20 @@ jobs:
           for f in packs/*/result.enc; do [ -f "$f" ] || continue; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in "$f" | tar xzf - || true; done
       - name: Error Gate, Combination, storage, publish
         run: python -m pipeline finish --run-id "${{ needs.prepare.outputs.run_id }}" --kind "$KIND" --results results --plan data/plan.json
+      # Kept for good (user, 2026-12-02): the next monthly run reuses these cells and computes only the new month,
+      # and the user pulls them to the Mac with GitHub Desktop
+      - name: Save backtest results to the repo
+        if: env.KIND == 'monthly'
+        run: |
+          [ -d results/backtests ] || exit 0
+          mkdir -p backtests && cp -r results/backtests/. backtests/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backtests
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Backtest results of the monthly run $(date -u +%Y-%m-%d)"
+          for i in 1 2 3 4; do git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0; sleep $((i*5)); done
+          exit 1
       - if: failure() || cancelled()
         run: python -m pipeline fail --run-id "${{ needs.prepare.outputs.run_id }}" --message "ขั้นสรุปผลไม่สำเร็จ ดู log ใน GitHub Actions"
 
