@@ -6,6 +6,9 @@
   python -m pipeline model  --run-id ID --kind K --name task1_reservoir_monthly/05_lightgbm_quantile --out results
   python -m pipeline finish --run-id ID --kind K --results results
   python -m pipeline fail   --run-id ID --message TEXT
+  python -m pipeline backfill-plan  [--models a,b|all]       (matrix of the Backtest backfill workflow)
+  python -m pipeline backfill       --name M --site S --chunk c/n  (one share of a first full backtest)
+  python -m pipeline backfill-merge --parts DIR --out backtests     (join the shares into backtests/)
 
 Without SUPABASE_URL / SUPABASE_BACKEND_KEY nothing is written to Supabase (local test).
 """
@@ -228,6 +231,42 @@ def cmd_fail(a):
     store.update_run(a.run_id, status="failed", finished_at=store.now(), message=a.message[:500])
 
 
+def cmd_backfill_plan(a):
+    names = [m for m in plan.MODELS if not m.endswith(plan.SUM)]
+    if a.models == "all":
+        todo = names
+    elif a.models:
+        want = {x.strip() for x in a.models.split(",") if x.strip()}
+        todo = [m for m in names if m in want or m.split("/")[1] in want]
+    else:
+        todo = list(plan.BACKFILL_DEFAULT)
+    matrix = [{"model": m, "site": s, "chunk": f"{c}/{plan.BACKFILL_CHUNKS.get(m, 1)}", "group": plan.group(m),
+               "hf": m.replace("/", "__"), "id": f"{m.replace('/', '__')}__{s}__{c}"}
+              for m in todo for s in plan.sites(m) for c in range(plan.BACKFILL_CHUNKS.get(m, 1))]
+    gh_output(matrix=json.dumps({"include": matrix}, separators=(",", ":")))
+    print(f"{len(matrix)} jobs", file=sys.stderr)
+
+
+def cmd_backfill(a):
+    c, n = (int(x) for x in a.chunk.split("/"))
+    info = runner.backfill(a.name, a.site, (c, n))
+    print(json.dumps({"model": a.name, "site": a.site, "chunk": a.chunk, "info": info}))
+
+
+def cmd_backfill_merge(a):
+    import pandas as pd
+    parts, out = Path(a.parts), Path(a.out)
+    groups = {}
+    for p in parts.glob("**/*.csv"):
+        rel = p.relative_to(parts).parts
+        groups.setdefault(Path(*rel[-3:]), []).append(p)  # <task>/<model>/<site>.csv under each share's folder
+    for rel, files in sorted(groups.items()):
+        b = pd.concat([pd.read_csv(f) for f in files]).drop_duplicates(["h", "step"]).sort_values(["origin", "step"])
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        b.to_csv(out / rel, index=False)
+        print(f"{rel}: {b['origin'].nunique()} origins from {len(files)} shares")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="pipeline")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -261,7 +300,19 @@ def main(argv=None):
     s = sub.add_parser("fail")
     s.add_argument("--run-id", required=True)
     s.add_argument("--message", default="")
+    s = sub.add_parser("backfill-plan")
+    s.add_argument("--models", default="")
+    s = sub.add_parser("backfill")
+    s.add_argument("--name", required=True)
+    s.add_argument("--site", required=True)
+    s.add_argument("--chunk", default="0/1")
+    s = sub.add_parser("backfill-merge")
+    s.add_argument("--parts", required=True)
+    s.add_argument("--out", default="backtests")
     a = ap.parse_args(argv)
+    if a.cmd.startswith("backfill"):
+        return {"backfill-plan": cmd_backfill_plan, "backfill": cmd_backfill,
+                "backfill-merge": cmd_backfill_merge}[a.cmd](a)
     {"due": cmd_due, "start": cmd_start, "plan": cmd_plan, "step": cmd_step, "model": cmd_model, "finish": cmd_finish, "fail": cmd_fail}[a.cmd](a)
 
 

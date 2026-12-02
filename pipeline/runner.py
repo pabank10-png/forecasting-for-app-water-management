@@ -74,18 +74,25 @@ def load_cache(name, site):
 
 def save_cache(name, site, bt):
     """The cells of this run (cached or new, not the uncached late ones), with the actual known now."""
-    keep = bt[bt["h"].isin(set(bt.attrs.get("cache", {})))]
+    cols = ["origin", "step", "p10", "p50", "p90", "actual", "h"]
     p = _cache_path(BT_OUT, name, site)
     p.parent.mkdir(parents=True, exist_ok=True)
-    out = keep.assign(origin=keep["origin"].astype(str).str[:10])[["origin", "step", "p10", "p50", "p90", "actual", "h"]]
+    if not len(bt):  # a backfill share with no refit block of its own
+        pd.DataFrame(columns=cols).to_csv(p, index=False)
+        return
+    keep = bt[bt["h"].isin(set(bt.attrs.get("cache", {})))]
+    out = keep.assign(origin=keep["origin"].astype(str).str[:10])[cols]
     out.round(4).to_csv(p, index=False)
 
 
-def cached_backtest(name, site, make, df, origins, horizon, future_cols=(), refit_every=1):
+def cached_backtest(name, site, make, df, origins, horizon, future_cols=(), refit_every=1, chunk=None):
     code = fingerprint.backtest_code(name)
     bt = backtest.run(make, df, origins, horizon, future_cols=future_cols, refit_every=refit_every,
-                      cache=load_cache(name, site), code=code, deadline=JOB_T0 + JOB_BUDGET_S)
+                      cache=load_cache(name, site), code=code, deadline=None if chunk else JOB_T0 + JOB_BUDGET_S,
+                      chunk=chunk)
     save_cache(name, site, bt)
+    if chunk:
+        origins = sorted(set(bt["origin"])) if len(bt) else []
     info = {"origins": len(origins), "reused": bt.attrs["reused"], "computed": len(origins) - bt.attrs["reused"],
             "late": bt.attrs["late"], "refit_every": refit_every}
     print(f"{name} {site} backtest {info}", flush=True)
@@ -104,16 +111,43 @@ def monthly_site(name, site, kind):
         except Exception as e:  # noqa: BLE001 - the trigger is optional, the normal forecast stays
             out["storm_error"] = f"{type(e).__name__}: {e}"[:200]
     if kind == "monthly":
-        n_obs = df["y"].last_valid_index() + 1
-        d = df["date"].astype(str).str[:10]
-        origins = [i for i in df.index[:n_obs] if M_FIRST <= d[i] and (M_LAST is None or d[i] <= M_LAST)
-                   and pd.notna(df["y"][i])]
-        bt, out["bt_info"] = cached_backtest(name, site, lambda: mod.Model(**kw), df.iloc[:n_obs], origins, 12,
-                                             refit_every=plan.REFIT_EVERY.get(name, 1))
+        bt, out["bt_info"] = cached_backtest(name, site, *monthly_bt_args(name, mod, kw, df))
         out["score"] = _score(bt, M_STEPS_SCORED)
         out["bt"] = _bt_json(bt, M_STEPS_SCORED)
         out["bt12"] = _bt_json(bt)  # all 12 steps, for the fixed-in-January vs rolling sheet
     return out
+
+
+def monthly_bt_args(name, mod, kw, df):
+    """make, rows, origins, horizon, future columns, refit interval of a Task 1 backtest"""
+    n_obs = df["y"].last_valid_index() + 1
+    d = df["date"].astype(str).str[:10]
+    origins = [i for i in df.index[:n_obs] if M_FIRST <= d[i] and (M_LAST is None or d[i] <= M_LAST)
+               and pd.notna(df["y"][i])]
+    return lambda: mod.Model(**kw), df.iloc[:n_obs], origins, 12, (), plan.REFIT_EVERY.get(name, 1)
+
+
+def daily_bt_args(name, mod, kw, site, h):
+    """The same for Task 1B (None when the site has no data for this model)"""
+    rain = name in plan.RAIN_MODELS
+    hist, last = daily_frame_for_backtest(site, rain)
+    if hist is None:
+        return None
+    d = hist["date"].astype(str).str[:10]
+    origins = [i for i in hist.index[(d >= D_FIRST) & (d <= last)][::D_EVERY] if pd.notna(hist["y"][i])]
+    return lambda: mod.Model(**kw), hist, origins, h, ("rain",) if rain else (), plan.REFIT_EVERY_DAILY
+
+
+def backfill(name, site, chunk):
+    """One share of a first full backtest (pipeline backfill): only the cells, no forecast."""
+    mod, kw = load(plan.folder(name)), plan.kwargs(name)
+    if name.startswith(plan.T1):
+        args = monthly_bt_args(name, mod, kw, data_prep.monthly(site))
+    else:
+        args = daily_bt_args(name, mod, kw, site, plan.HORIZON[("monthly", plan.T1B)])
+    if args is None:
+        return None
+    return cached_backtest(name, site, *args, chunk=chunk)[1]
 
 
 def storm_forecast(m, df, h):
@@ -205,13 +239,9 @@ def daily_site(name, site, kind, source_mae=None):
         out.pop("note", None)
     out["forecast"] = _rows(fc, dates)
     if kind == "monthly":
-        hist, last = daily_frame_for_backtest(site, rain)
-        if hist is not None:
-            d = hist["date"].astype(str).str[:10]
-            origins = [i for i in hist.index[(d >= D_FIRST) & (d <= last)][::D_EVERY] if pd.notna(hist["y"][i])]
-            fut = ("rain",) if rain else ()
-            bt, out["bt_info"] = cached_backtest(name, site, lambda: mod.Model(**kw), hist, origins, h,
-                                                 future_cols=fut, refit_every=plan.REFIT_EVERY_DAILY)
+        args = daily_bt_args(name, mod, kw, site, h)
+        if args is not None:
+            bt, out["bt_info"] = cached_backtest(name, site, *args)
             out["score"] = _score(bt)
             out["bt"] = _bt_json(bt)
     if scores:

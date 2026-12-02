@@ -88,12 +88,19 @@ SUM = "+sum"
 
 # Trained only in the monthly run (about 13 min per fit on CPU); daily runs reuse its latest forecast
 MONTHLY_ONLY = {f"{T1}/13_chronos2_finetune"}
-# Backtest refit interval in origins. Task 1 (user, 2026-12-02): every origin (month), as the live forecast refits
-# every run; the backtest cells are kept in backtests/ so each monthly run only computes the new month. The
-# fine-tune stays at 36 (about 13 min per fit on CPU; never champion so far).
-REFIT_EVERY = {f"{T1}/13_chronos2_finetune": 36}
-# Task 1B origins are every 5 days; 73 origins = once a year (HBV and Chronos-2 exog are 1.5-2 h jobs already)
-REFIT_EVERY_DAILY = 73
+# Backtest refit interval in origins (user, 2026-12-02): every month, as the live forecast refits every run. The
+# cells are kept in backtests/, so a monthly run only computes the new month. The first full backtest of slow models
+# is too long for one job: run the "Backtest backfill" workflow, which splits it over parallel jobs.
+REFIT_EVERY = {}  # Task 1: every origin (month)
+REFIT_EVERY_DAILY = 6  # Task 1B origins are every 5 days: 6 origins = about a month
+# Backtest backfill: parallel jobs per (model, site) for the first full backtest (default 1). Job times of the
+# monthly run of 2 Dec 2026 with yearly refits: HBV 81 min, Chronos-2 exog 116, fine-tune 71, LSTM 30, storm 12.
+BACKFILL_CHUNKS = {f"{T1B}/04_hbv": 8, f"{T1B}/07_chronos2_exog": 8, f"{T1}/13_chronos2_finetune": 8,
+                   f"{T1B}/06_lstm_seq2seq": 4, f"{T1B}/05_lightgbm_storm": 4, f"{T1B}/05_lightgbm_daily_soil": 4,
+                   f"{T1B}/05_lightgbm_daily": 4, f"{T1B}/03_gr4j": 4}
+# Models a backfill run computes when none are named: the ones a monthly run cannot finish in one job
+BACKFILL_DEFAULT = tuple(m for m in BACKFILL_CHUNKS) + (f"{T1B}/01_persistence", f"{T1B}/02_day_climatology",
+                                                        f"{T1B}/08_hec_hms")
 MODELS.update({m + SUM: v for m, v in list(MODELS.items()) if m.startswith(T1) and m not in MONTHLY_ONLY})
 RAIN_MODELS = {f"{T1B}/03_gr4j", f"{T1B}/04_hbv", f"{T1B}/08_hec_hms", f"{T1B}/05_lightgbm_daily", f"{T1B}/05_lightgbm_daily_soil", f"{T1B}/05_lightgbm_storm", f"{T1B}/06_lstm_seq2seq",
                f"{T1B}/07_chronos2_exog"}

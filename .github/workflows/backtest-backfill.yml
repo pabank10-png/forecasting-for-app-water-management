@@ -1,0 +1,170 @@
+name: Backtest backfill
+
+# First full backtest of models too slow to compute in one monthly-run job (user, 2026-12-02: refit every month and
+# keep the results). Each (model, site) is split into parallel shares (plan.BACKFILL_CHUNKS); the merge job joins
+# them into backtests/<task>/<model>/<site>.csv and commits to main. After that, monthly runs only add the new month.
+# Run it again for a model after changing its code (its stored cells no longer match).
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Model folders, comma separated (empty = the slow ones in plan.BACKFILL_DEFAULT, "all" = every model)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backtest-backfill
+  cancel-in-progress: false
+
+env:
+  FORECAST_DATA_DIR: ${{ github.workspace }}/data/forecasting/1-reservoir-inflow/data/csv
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/base.txt
+      - run: pip install -r requirements/base.txt
+      - uses: actions/checkout@v4
+        with:
+          repository: pabank10-png/flood-intelligence
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data
+          sparse-checkout: forecasting/1-reservoir-inflow
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/forecasting/1-reservoir-inflow/data/raw/soil_moisture_daily.csv
+          key: soil-daily-${{ github.run_id }}
+          restore-keys: soil-daily-
+      - name: Refresh dataset (as a monthly forecast run does)
+        working-directory: data/forecasting/1-reservoir-inflow/scripts
+        run: |
+          timeout 15m python fetch_station_rain.py >/dev/null 2>&1 || echo "::warning::station rain not refreshed"
+          timeout 15m python fetch_soil_moisture.py >/dev/null 2>&1 || echo "::warning::soil moisture not refreshed"
+          timeout 5m python fetch_climate_indices.py >/dev/null 2>&1 || echo "::warning::ENSO/IOD not refreshed"
+          timeout 15m python build_dataset.py >/dev/null 2>&1 || { echo "::warning::dataset rebuild failed, using the committed CSVs"; git -C ../../.. checkout -- forecasting; }
+      # ERA5 daily rain (fills the Task 1B rain gap Oct 2020-Apr 2024) is fetched once here and packed with the data,
+      # so the parallel shares do not all call Open-Meteo (a failed fetch would test only to Sep 2020)
+      - name: ERA5 daily rain for the 1B backtest
+        run: python -c "from common.daily_rain import daily_rain; [daily_rain(s) for s in ('DK','KY','NPL','PS')]"
+      - name: Jobs
+        id: plan
+        run: python -m pipeline backfill-plan --models "${{ inputs.models }}"
+      - name: "Pack data, encrypted (artifacts of a public repo can be downloaded by anyone)"
+        env:
+          KEY: ${{ secrets.DATA_REPO_TOKEN }}
+        run: tar czf - -C data forecasting/1-reservoir-inflow/data | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:KEY -out dataset.enc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backfill-dataset
+          path: dataset.enc
+          retention-days: 3
+
+  share:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    name: ${{ matrix.model }} ${{ matrix.site }} ${{ matrix.chunk }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/${{ matrix.group }}.txt
+      - name: Install (${{ matrix.group }})
+        run: |
+          pip install -r requirements/${{ matrix.group }}.txt
+          if [ "${{ matrix.group }}" = foundation ]; then pip install --no-deps uni2ts; fi
+      - if: matrix.group == 'foundation'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ matrix.hf }}-v1
+      - uses: actions/download-artifact@v4
+        with:
+          name: backfill-dataset
+      - name: Unpack data
+        env:
+          KEY: ${{ secrets.DATA_REPO_TOKEN }}
+        run: mkdir -p data && openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in dataset.enc | tar xzf - -C data && rm dataset.enc
+      - name: Backtest share
+        env:
+          BT_CACHE_OUT: share/${{ matrix.id }}
+        run: python -m pipeline backfill --name "${{ matrix.model }}" --site "${{ matrix.site }}" --chunk "${{ matrix.chunk }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: share-${{ matrix.id }}
+          path: share
+          if-no-files-found: ignore
+          retention-days: 3
+
+  merge:
+    needs: share
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/base.txt
+      - run: pip install -r requirements/base.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: share-*
+          path: shares
+      - name: Join the shares (a (model, site) with a failed share is left as it was)
+        env:
+          FAILED: ${{ needs.share.result != 'success' && 'yes' || '' }}
+        run: |
+          python -m pipeline backfill-merge --parts shares --out merged
+          python - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          from pipeline import plan
+          # a (model, site) is complete only when every one of its shares uploaded its file
+          done = {}
+          for p in Path("shares").glob("share-*/*/*/*/*.csv"):
+              task, model, site = p.parts[-3], p.parts[-2], p.stem
+              done[(f"{task}/{model}", site)] = done.get((f"{task}/{model}", site), 0) + 1
+          for (m, s), n in sorted(done.items()):
+              need = plan.BACKFILL_CHUNKS.get(m, 1)
+              src = Path("merged") / m / f"{s}.csv"
+              if n == need:
+                  dst = Path("backtests") / m / f"{s}.csv"
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy(src, dst)
+                  print(f"saved {m} {s}")
+              else:
+                  print(f"::warning::{m} {s}: {n} of {need} shares, not saved")
+          PY
+      - name: Commit to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backtests
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Backtest backfill $(date -u +%Y-%m-%d)"
+          for i in 1 2 3 4; do git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0; sleep $((i*5)); done
+          exit 1

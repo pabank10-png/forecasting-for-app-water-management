@@ -5,7 +5,8 @@ import pandas as pd
 from .metrics import coverage, mae
 
 
-def run(make_model, df, origins, horizon, future_cols=(), refit_every=1, cache=None, code="", deadline=None):
+def run(make_model, df, origins, horizon, future_cols=(), refit_every=1, cache=None, code="", deadline=None,
+        chunk=None):
     """make_model() -> new Model. origins: row indices of the first forecast step.
 
     Returns one row per (origin, step) with actual and P10/P50/P90.
@@ -17,6 +18,8 @@ def run(make_model, df, origins, horizon, future_cols=(), refit_every=1, cache=N
     The cache of this call (only the cells that were made the normal way) is in `bt.attrs["cache"]`.
     deadline: time.time() after which no model is fitted any more (the last fit is reused, its cells are not
     cached), so a slow model still finishes inside the job time limit.
+    chunk: (c, n) computes only the refit blocks b with b % n == c (one share of a first full backtest split over
+    n parallel jobs); the other origins give no rows.
     """
     import hashlib
     import time
@@ -34,6 +37,8 @@ def run(make_model, df, origins, horizon, future_cols=(), refit_every=1, cache=N
         hist = df.iloc[:i + 1].copy()
         hist.loc[hist.index[-1], "y"] = np.nan
         fit_i = origins[k - k % refit_every]
+        if chunk and (k // refit_every) % chunk[1] != chunk[0]:
+            continue
         h = run_h.copy()
         h.update(pd.util.hash_pandas_object(hist.iloc[[-1]].reset_index(drop=True), index=False).to_numpy().tobytes())
         h.update(f"|fit{fit_i}|".encode())

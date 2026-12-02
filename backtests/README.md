@@ -18,6 +18,9 @@ A cell whose hash did not change is reused, so each monthly run only computes th
 actuals of older cells are filled in as they are recorded. The champion is chosen from the MAE of steps 1-3.
 Changing a model's code (or the data before an origin) makes the next monthly run compute those cells again.
 Deleting a file makes the next monthly run compute that model and site from scratch.
+Models too slow to compute from scratch in one job (Task 1B, Chronos-2 fine-tune) are filled by the
+"Backtest backfill" workflow (Actions > Backtest backfill > Run workflow; type model folders to redo only those),
+which splits each model and site over parallel jobs.
 
 ภาษาไทย: ไฟล์ผลทดสอบย้อนหลังของทุกโมเดล รอบรายเดือน (วันที่ 2) จะเพิ่มเฉพาะเดือนใหม่ แล้ว commit ขึ้น main
 ให้ Pull ใน GitHub Desktop เพื่อเก็บไว้ในเครื่อง
