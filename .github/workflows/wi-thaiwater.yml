@@ -1,6 +1,7 @@
 # Water Intelligence collector (website repo pabank10-png/flood-intelligence, .github/workflows/thaiwater-ingestion.yml).
 # Runs here because Actions minutes are free for public repos (12 Nov 2026); the code is checked out from the
-# private repo with DATA_REPO_TOKEN (read only). No artifacts are uploaded: everything here is public.
+# private repo with DATA_REPO_TOKEN (read only). No artifacts are uploaded: everything here is public. The Actions
+# cache keeps the previous public observation feed between runs (see "Restore observation state").
 # Started by cron-job.org (workflow_dispatch). Keep in step with the website repo's copy.
 name: 'Water Intelligence · ThaiWater snapshots'
 
@@ -39,6 +40,8 @@ jobs:
         env:
           SUPABASE_URL: ${{ env.SUPABASE_BASE }}
           SUPABASE_BACKEND_KEY: ${{ secrets.SUPABASE_BACKEND_KEY }}
+          # Handed to the preparation step below so it does not download the snapshot again (Supabase egress).
+          THAIWATER_SNAPSHOT_FILE: ${{ runner.temp }}/thaiwater-snapshots.json
         run: node scripts/ingest-thaiwater.mjs
       - name: Install observation preparation runtime
         # Snapshot archival errors remain red, but cannot block independent RID collection.
@@ -53,9 +56,28 @@ jobs:
           RAIN_MODE: bulk
           RAIN_AUDIT_DIR: ${{ runner.temp }}/hourly-rain-audit
         run: node_modules/.bin/vite-node scripts/run-hourly-rain-history.mts
+      # The previous feed and last readings, kept between runs so each run does not download them from Supabase
+      # (~4 MB a run, 48 runs a day, against the 5 GB/month Free-plan egress). Public station data only; a missing
+      # or stale cache only means reading Supabase as before.
+      - name: Restore observation state
+        if: ${{ !cancelled() && steps.preparation_runtime.outcome == 'success' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/observation-state
+          key: observation-state-${{ github.run_id }}
+          restore-keys: observation-state-
       - name: Prepare complete provincial observation pages
         if: ${{ !cancelled() && steps.preparation_runtime.outcome == 'success' }}
+        id: prepare_observations
         env:
           SUPABASE_URL: ${{ env.SUPABASE_BASE }}
           SUPABASE_BACKEND_KEY: ${{ secrets.SUPABASE_BACKEND_KEY }}
+          THAIWATER_SNAPSHOT_FILE: ${{ runner.temp }}/thaiwater-snapshots.json
+          OBSERVATION_STATE_DIR: ${{ runner.temp }}/observation-state
         run: node_modules/.bin/vite-node scripts/run-prepare-observations.mts
+      - name: Keep observation state
+        if: ${{ !cancelled() && steps.prepare_observations.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/observation-state
+          key: observation-state-${{ github.run_id }}-${{ github.run_attempt }}
