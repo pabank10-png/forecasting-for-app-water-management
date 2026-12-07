@@ -13,9 +13,9 @@
 | --- | --- |
 | `SUPABASE_URL` | ค่าเดียวกับใน repo เว็บ |
 | `SUPABASE_BACKEND_KEY` | ค่าเดียวกับใน repo เว็บ (sb_secret_…) |
-| `DATA_REPO_TOKEN` | Fine-grained token: github.com › Settings › Developer settings › Fine-grained tokens › Generate · Repository access: เฉพาะ `flood-intelligence` · Permissions: Contents = Read-only |
+| `DATA_REPO_TOKEN` | Fine-grained token: github.com › Settings › Developer settings › Fine-grained tokens › Generate · Repository access: เฉพาะ `flood-intelligence` · Permissions: Contents = Read and write |
 
-`DATA_REPO_TOKEN` ใช้อ่านข้อมูลจาก repo private และเป็นกุญแจเข้ารหัสข้อมูลที่ส่งต่อระหว่างงาน (artifact ของ repo public ใครก็โหลดได้ จึงเข้ารหัสไว้)
+`DATA_REPO_TOKEN` ใช้อ่านข้อมูลจาก repo private, บันทึกชุดข้อมูลที่อัปเดตแล้วกลับเข้า `forecasting/1-reservoir-inflow/data` ทุกรอบที่ดึงข้อมูลครบ (ถ้ารอบไหนดึงไม่ได้ จะได้ถอยไปใช้ข้อมูลเมื่อวาน) และเป็นกุญแจเข้ารหัสข้อมูลที่ส่งต่อระหว่างงาน (artifact ของ repo public ใครก็โหลดได้ จึงเข้ารหัสไว้)
 ถ้ายังไม่ใส่ cron จะข้ามไปเฉย ๆ ไม่ error
 
 ## 3. Cloudflare Pages (เว็บ): Settings › Variables and Secrets › Production › Add (Type: Secret)
