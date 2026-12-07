@@ -296,3 +296,40 @@ b3 = backtest.run(Mean, df2, org, 3, code="x", cache=b1.attrs["cache"])
 assert b3.attrs["reused"] == 50 - 36 + 1 and Mean.fits == 60 - 51
 assert backtest.run(Mean, df, org, 3, code="y", cache=b1.attrs["cache"]).attrs["reused"] == 0  # code changed
 print("backtest cache ok")
+
+
+# A run stops when the newest observed inflow is too old to forecast from (refresh failed, stale fallback data)
+import os, tempfile, datetime as _dt  # noqa: E402,E401
+with tempfile.TemporaryDirectory() as tmp:
+    _env = os.environ.get("FORECAST_DATA_DIR")
+    os.environ["FORECAST_DATA_DIR"] = tmp
+    try:
+        def _write(last):
+            for site in data_prep.DAMS:
+                days = pd.date_range(last - _dt.timedelta(days=3), last + _dt.timedelta(days=2))
+                inflow = [1.0] * 4 + [None, None]  # the last two rows have rain but no inflow yet
+                pd.DataFrame({"date": days.strftime("%Y-%m-%d"), "inflow_mcm_rid": inflow}).to_csv(
+                    Path(tmp) / f"daily_{site}.csv", index=False)
+        today = _dt.date(2026, 12, 7)
+        _write(_dt.date(2026, 12, 5))
+        ends, age = cli.data_end(today)
+        assert age == 2 and set(ends.values()) == {_dt.date(2026, 12, 5)}, (ends, age)
+        _write(_dt.date(2026, 10, 24))
+        assert cli.data_end(today)[1] == 44
+        _orig = cli.data_end
+        cli.data_end = lambda: _orig(today)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                cli.cmd_fresh(argparse.Namespace())
+            raise AssertionError("stale data must stop the run")
+        except SystemExit:
+            assert "fresh=false" in out.getvalue() and "ใช้ผลรอบก่อน" in out.getvalue(), out.getvalue()
+        finally:
+            cli.data_end = _orig
+    finally:
+        if _env is None:
+            os.environ.pop("FORECAST_DATA_DIR")
+        else:
+            os.environ["FORECAST_DATA_DIR"] = _env
+print("fresh ok")

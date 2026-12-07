@@ -6,6 +6,7 @@
   python -m pipeline model  --run-id ID --kind K --name task1_reservoir_monthly/05_lightgbm_quantile --out results
   python -m pipeline finish --run-id ID --kind K --results results
   python -m pipeline fail   --run-id ID --message TEXT
+  python -m pipeline fresh  (is the newest observed inflow recent enough to forecast from?)
   python -m pipeline backfill-plan  [--models a,b|all]       (matrix of the Backtest backfill workflow)
   python -m pipeline backfill       --name M --site S --chunk c/n  (one share of a first full backtest)
   python -m pipeline backfill-merge --parts DIR --out backtests     (join the shares into backtests/)
@@ -57,6 +58,40 @@ def cmd_due(a):
     if not due:
         print(f"a {a.kind} run already started in the last {DUE_WINDOW_HOURS[a.kind]} h; this backup schedule is not needed")
     gh_output(due=str(due).lower())
+
+
+# The newest observed inflow may be at most this old. The daily inflow forecast (Task 1B) covers 7 days, so
+# with older data the month-end Nowcast fills the rest of the month with day averages and still looks like a
+# forecast. That happens when the refresh fails and the workflow falls back to the copy in the private repo
+# (which had stopped at 24 Oct 2026). The run then stops and the previous forecast stays published.
+MAX_DATA_AGE_DAYS = 7
+
+
+def data_end(today=None):
+    """Last day with observed inflow at each dam, and the age in days of the oldest of them."""
+    from common.data import daily_frame
+    from pipeline.data_prep import DAMS
+    today = today or dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).date()
+    ends = {}
+    for site in DAMS:
+        df = daily_frame(site)
+        seen = df.loc[df["y"].notna(), "date"]
+        ends[site] = seen.max().date() if len(seen) else None
+    known = [d for d in ends.values() if d]
+    age = (today - min(known)).days if len(known) == len(ends) else None
+    return ends, age
+
+
+def cmd_fresh(a):
+    ends, age = data_end()
+    listed = ", ".join(f"{k} {v or '-'}" for k, v in ends.items())
+    fresh = age is not None and age <= MAX_DATA_AGE_DAYS
+    message = "" if fresh else (f"ข้อมูลน้ำไหลเข้าอ่างล่าสุดเก่าเกิน {MAX_DATA_AGE_DAYS} วัน ({listed}) "
+                                "จึงไม่พยากรณ์รอบนี้ ใช้ผลรอบก่อน")
+    print(f"newest observed inflow: {listed}; oldest is {age} days old")
+    gh_output(fresh=str(fresh).lower(), message=message)
+    if not fresh:
+        sys.exit(1)
 
 
 def cmd_start(a):
@@ -300,6 +335,7 @@ def main(argv=None):
     s = sub.add_parser("fail")
     s.add_argument("--run-id", required=True)
     s.add_argument("--message", default="")
+    sub.add_parser("fresh")
     s = sub.add_parser("backfill-plan")
     s.add_argument("--models", default="")
     s = sub.add_parser("backfill")
@@ -313,7 +349,8 @@ def main(argv=None):
     if a.cmd.startswith("backfill"):
         return {"backfill-plan": cmd_backfill_plan, "backfill": cmd_backfill,
                 "backfill-merge": cmd_backfill_merge}[a.cmd](a)
-    {"due": cmd_due, "start": cmd_start, "plan": cmd_plan, "step": cmd_step, "model": cmd_model, "finish": cmd_finish, "fail": cmd_fail}[a.cmd](a)
+    {"due": cmd_due, "start": cmd_start, "plan": cmd_plan, "step": cmd_step, "model": cmd_model, "finish": cmd_finish, "fail": cmd_fail,
+     "fresh": cmd_fresh}[a.cmd](a)
 
 
 if __name__ == "__main__":
