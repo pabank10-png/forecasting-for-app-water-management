@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pipeline import finish, fingerprint, plan, report, report_archive, runner, store  # noqa: E402
+from pipeline import finish, fingerprint, plan, report, results_archive, runner, store  # noqa: E402
 
 
 def gh_output(**kv):
@@ -253,6 +253,7 @@ def cmd_finish(a):
     store.step(a.run_id, "publish", "done")
     store.update_run(a.run_id, status="done", stage="done", finished_at=store.now(), summary=summary,
                      message=" · ".join(notes) or None)
+    results_archive.archive()
 
 
 def publish_report(a, results, summary):
@@ -264,11 +265,8 @@ def publish_report(a, results, summary):
         data, name = report.build(results, summary, {"id": a.run_id, "kind": a.kind, "finished": report.thai_now(),
                                                      "url": url})
         Path(a.results, name).write_bytes(data)
-        archived = bool(report_archive._token())
-        if store.upload_report(name, data, prune=not archived):
+        if store.upload_report(name, data):
             print(f"[report] {name}: {len(data) // 1024} KB", flush=True)
-            if archived:
-                report_archive.archive(name, data)
             return {"path": name, "kb": len(data) // 1024}
     except Exception as err:  # noqa: BLE001
         traceback.print_exc()

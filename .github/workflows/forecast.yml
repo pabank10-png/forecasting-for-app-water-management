@@ -295,8 +295,8 @@ jobs:
           for f in packs/*/result.enc; do [ -f "$f" ] || continue; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in "$f" | tar xzf - || true; done
       - name: Error Gate, Combination, storage, publish
         env:
-          # report packs: a copy goes to a Release of the private repo, Supabase keeps only the recent ones
-          REPORT_ARCHIVE_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+          # results older than last month move to apps/web/public/hq/archive of the private repo (pipeline/results_archive.py)
+          ARCHIVE_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
         run: python -m pipeline finish --run-id "${{ needs.prepare.outputs.run_id }}" --kind "$KIND" --results results --plan data/plan.json
       # Kept for good (user, 2026-12-02): the next monthly run reuses these cells and computes only the new month,
       # and the user pulls them to the Mac with GitHub Desktop

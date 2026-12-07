@@ -1,7 +1,7 @@
 """Excel report pack of one run, zipped: a summary workbook plus one workbook per model.
 
 Built by the finish step from the same results HQ shows, then uploaded to the private Supabase Storage bucket
-forecast-reports. The website hands admins a short-lived download link (/api/forecast-report).
+forecast-reports (store.upload_report keeps the newest daily pack and the 12 newest monthly packs). The website hands admins a short-lived download link (/api/forecast-report).
 
     Forecast_Report_<date>_<kind>/
       00_สรุปผล.xlsx                ภาพรวม · คะแนนโมเดล · ผลพยากรณ์ · พยากรณ์ทุกโมเดล · น้ำสิ้นเดือน

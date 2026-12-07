@@ -139,9 +139,21 @@ def _storage(method, path, body=None, content_type="application/json", extra=Non
         raise RuntimeError(f"Supabase Storage {method} {path} HTTP {e.code}: {msg}") from None
 
 
-def upload_report(name, data, keep_daily_days=40, prune=True):
-    """Put the report zip in the private bucket (created on first use); drop daily zips older than keep_daily_days.
-    prune=False when pipeline.report_archive keeps the bucket instead (it deletes only what GitHub holds)."""
+KEEP_MONTHLY_PACKS = 12
+
+
+def stale_reports(names, new_name):
+    """Report zips to drop once new_name is stored (user, 7 Dec 2026): the pack is a readable copy of the dataset
+    (in Git) and the results (forecast_values), so only the newest daily pack and the 12 newest monthly packs stay."""
+    packs = [n for n in names if n.endswith(".zip") and ("_daily_" in n or "_monthly_" in n)]
+    daily = sorted((n for n in packs if "_daily_" in n), reverse=True)
+    monthly = sorted((n for n in packs if "_monthly_" in n), reverse=True)
+    keep = set(daily[:1]) | set(monthly[:KEEP_MONTHLY_PACKS]) | {new_name}
+    return [n for n in packs if n not in keep]
+
+
+def upload_report(name, data):
+    """Put the report zip in the private bucket (created on first use), then drop the stale packs."""
     if not enabled():
         return None
     try:
@@ -150,14 +162,13 @@ def upload_report(name, data, keep_daily_days=40, prune=True):
         if "already exists" not in str(e) and "409" not in str(e) and "Duplicate" not in str(e):
             print(f"[report] bucket: {e}", flush=True)
     _storage("POST", f"object/{REPORT_BUCKET}/{name}", data, "application/zip", {"x-upsert": "true"})
-    if not prune:
-        return name
     try:
-        cut = (dt.date.today() - dt.timedelta(days=keep_daily_days)).isoformat()
         files = _storage("POST", f"object/list/{REPORT_BUCKET}", {"prefix": "", "limit": 1000}) or []
-        old = [f["name"] for f in files if "_daily_" in f["name"] and f["name"][:10] < cut]
+        old = stale_reports([f["name"] for f in files], name)
+        for i in range(0, len(old), 100):
+            _storage("DELETE", f"object/{REPORT_BUCKET}", {"prefixes": old[i:i + 100]})
         if old:
-            _storage("DELETE", f"object/{REPORT_BUCKET}", {"prefixes": old})
+            print(f"[report] removed {len(old)} older packs", flush=True)
     except RuntimeError as e:
         print(f"[report] prune: {e}", flush=True)
     return name
