@@ -113,9 +113,11 @@ jobs:
       # sources fail falls back to yesterday's data, not to the last hand commit (it had stopped at 24 Oct 2026).
       # Only a complete refresh is saved, and not the rebuilt workbook (2.8 MB binary each day). [skip ci] keeps
       # Cloudflare Pages from rebuilding the website for a data-only commit. Pushing needs DATA_REPO_TOKEN with
-      # Contents: Read and write on flood-intelligence; with a read-only token this step only warns.
+      # Contents: Read and write on flood-intelligence. A failed or skipped save shows in the HQ data step message
+      # (user, 8 Dec 2026: an unsaved dataset went unnoticed for weeks).
       - if: steps.check.outputs.ok == 'true' && steps.due.outputs.due != 'false' && steps.refresh.outputs.built == '1' && steps.refresh.outputs.sources_ok == '1'
         name: Keep the refreshed dataset in the private repo
+        id: save
         continue-on-error: true
         working-directory: data
         run: |
@@ -152,7 +154,7 @@ jobs:
           path: dataset.enc
           retention-days: 3
       - if: steps.check.outputs.ok == 'true' && steps.due.outputs.due != 'false'
-        run: python -m pipeline step --run-id "${{ steps.start.outputs.run_id }}" --name data --status done --message "${{ steps.refresh.outputs.built == '1' && 'อัปเดตข้อมูลล่าสุดแล้ว' || 'อัปเดตไม่ได้ ใช้ข้อมูลชุดเดิมใน repo' }} · ${{ steps.plan.outputs.message }}"
+        run: python -m pipeline step --run-id "${{ steps.start.outputs.run_id }}" --name data --status done --message "${{ steps.refresh.outputs.built == '1' && 'อัปเดตข้อมูลล่าสุดแล้ว' || 'อัปเดตไม่ได้ ใช้ข้อมูลชุดเดิมใน repo' }}${{ steps.save.outcome == 'failure' && ' · ⚠️ บันทึกข้อมูลลง repo ไม่ได้ (ตรวจสิทธิ์ DATA_REPO_TOKEN)' || '' }}${{ steps.refresh.outputs.built == '1' && steps.refresh.outputs.sources_ok != '1' && ' · ⚠️ ดึงข้อมูลบางแหล่งไม่ครบ รอบนี้ไม่บันทึกลง repo' || '' }} · ${{ steps.plan.outputs.message }}"
       - if: failure() && steps.start.outputs.run_id
         run: |
           python -m pipeline step --run-id "${{ steps.start.outputs.run_id }}" --name data --status failed --message "${{ steps.fresh.outputs.message || 'เตรียมข้อมูลไม่สำเร็จ' }}"
