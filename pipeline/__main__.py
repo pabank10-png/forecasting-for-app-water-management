@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pipeline import finish, fingerprint, plan, report, runner, store  # noqa: E402
+from pipeline import finish, fingerprint, plan, report, report_archive, runner, store  # noqa: E402
 
 
 def gh_output(**kv):
@@ -39,16 +39,26 @@ def gh_output(**kv):
         print(line)
 
 
-# A scheduled run is skipped when a run of the same kind started this recently. The workflow has a main and a
-# backup schedule for each kind (GitHub starts scheduled runs hours late or drops them when it is busy); the
-# backup only runs when the main one never came.
-DUE_WINDOW_HOURS = {"daily": 8, "monthly": 20}
+# A scheduled run is skipped when a run of the same kind already started this day (daily) or this month
+# (monthly), Bangkok time. cron-job.org starts the main runs; the workflow's own schedules are only a backup, and
+# GitHub starts them hours late (09:45-10:07 ICT in Dec 2026). With the old 8-hour window that late backup ran a
+# second daily forecast every day (1-7 Dec 2026), doubling the report packs in Supabase Storage.
+BANGKOK = dt.timezone(dt.timedelta(hours=7))
+
+
+def due_since(kind, now=None):
+    """UTC start of the period in which one run of this kind is enough."""
+    local = (now or dt.datetime.now(dt.timezone.utc)).astimezone(BANGKOK)
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if kind == "monthly":
+        start = start.replace(day=1)
+    return start.astimezone(dt.timezone.utc)
 
 
 def cmd_due(a):
     due = True
     if store.enabled():
-        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=DUE_WINDOW_HOURS[a.kind])).isoformat(timespec="seconds")
+        since = due_since(a.kind).isoformat(timespec="seconds")
         try:
             rows = store.select("forecast_runs", f"select=id,status,started_at&kind=eq.{a.kind}"
                                 f"&status=in.(running,done)&started_at=gte.{urllib.parse.quote(since)}&limit=1")
@@ -56,7 +66,8 @@ def cmd_due(a):
         except Exception as e:  # noqa: BLE001 - when in doubt, run
             print(f"could not check earlier runs ({e}); running anyway", flush=True)
     if not due:
-        print(f"a {a.kind} run already started in the last {DUE_WINDOW_HOURS[a.kind]} h; this backup schedule is not needed")
+        print(f"a {a.kind} run already started this {'month' if a.kind == 'monthly' else 'day'} (Bangkok); "
+              "this backup schedule is not needed")
     gh_output(due=str(due).lower())
 
 
@@ -253,8 +264,11 @@ def publish_report(a, results, summary):
         data, name = report.build(results, summary, {"id": a.run_id, "kind": a.kind, "finished": report.thai_now(),
                                                      "url": url})
         Path(a.results, name).write_bytes(data)
-        if store.upload_report(name, data):
+        archived = bool(report_archive._token())
+        if store.upload_report(name, data, prune=not archived):
             print(f"[report] {name}: {len(data) // 1024} KB", flush=True)
+            if archived:
+                report_archive.archive(name, data)
             return {"path": name, "kb": len(data) // 1024}
     except Exception as err:  # noqa: BLE001
         traceback.print_exc()

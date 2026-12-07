@@ -139,8 +139,9 @@ def _storage(method, path, body=None, content_type="application/json", extra=Non
         raise RuntimeError(f"Supabase Storage {method} {path} HTTP {e.code}: {msg}") from None
 
 
-def upload_report(name, data, keep_daily_days=40):
-    """Put the report zip in the private bucket (created on first use); drop daily zips older than keep_daily_days."""
+def upload_report(name, data, keep_daily_days=40, prune=True):
+    """Put the report zip in the private bucket (created on first use); drop daily zips older than keep_daily_days.
+    prune=False when pipeline.report_archive keeps the bucket instead (it deletes only what GitHub holds)."""
     if not enabled():
         return None
     try:
@@ -149,6 +150,8 @@ def upload_report(name, data, keep_daily_days=40):
         if "already exists" not in str(e) and "409" not in str(e) and "Duplicate" not in str(e):
             print(f"[report] bucket: {e}", flush=True)
     _storage("POST", f"object/{REPORT_BUCKET}/{name}", data, "application/zip", {"x-upsert": "true"})
+    if not prune:
+        return name
     try:
         cut = (dt.date.today() - dt.timedelta(days=keep_daily_days)).isoformat()
         files = _storage("POST", f"object/list/{REPORT_BUCKET}", {"prefix": "", "limit": 1000}) or []
