@@ -1,0 +1,42 @@
+# Snapshot APIs that give only the latest reading (HII api_service: water level, rain, station metadata), kept every
+# 10 minutes in this repo's Releases `snapshots-YYYY-MM` (public data; user asked 8 Dec 2026). Nothing goes to
+# Supabase (Free plan is full). Code and the list of sources: collectors/snapshots/ (README.md says how to add one).
+# Started every 10 minutes by cron-job.org (workflow_dispatch); GitHub's own schedule is only a backup, it runs late.
+name: 'Water Intelligence · Snapshot APIs every 10 minutes'
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Only these sources (comma-separated names from sources.json); empty = all
+        type: string
+        default: ""
+  schedule:
+    - cron: '4-59/10 * * * *'
+
+permissions:
+  contents: write # upload to this repo's Releases
+
+concurrency:
+  group: snapshots
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: collectors/snapshots
+      - name: Fetch and keep new readings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # One secret per source (key_env in sources.json). A source whose secret is missing is skipped.
+          HII_EID_WATERLEVEL: ${{ secrets.HII_EID_WATERLEVEL }}
+          HII_EID_RAIN_HOURLY: ${{ secrets.HII_EID_RAIN_HOURLY }}
+          HII_EID_RAIN_DAILY: ${{ secrets.HII_EID_RAIN_DAILY }}
+          HII_EID_METADATA: ${{ secrets.HII_EID_METADATA }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          python3 collectors/snapshots/collect.py --work "$RUNNER_TEMP/snapshots" ${ONLY:+--only "$ONLY"}

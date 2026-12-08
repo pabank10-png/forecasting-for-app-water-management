@@ -1,0 +1,43 @@
+{
+  "_readme": "One entry per data source. To add a source: add an entry here, add its key as a GitHub secret, and pass that secret in .github/workflows/wi-snapshots.yml. See README.md.",
+  "sources": [
+    {
+      "name": "hii-waterlevel",
+      "title": "HII telemetry water level (api_service mid=103)",
+      "url": "https://api-v3.thaiwater.net/api/v1/thaiwater30/api_service?mid=103&eid={key}",
+      "key_env": "HII_EID_WATERLEVEL",
+      "mode": "rows",
+      "id_field": "tele_station_id",
+      "time_field": "waterlevel_datetime",
+      "max_age_days": 2
+    },
+    {
+      "name": "hii-rain-hourly",
+      "title": "HII telemetry rain: 10 min, 1 h, 24 h, today (api_service mid=98)",
+      "url": "https://api-v3.thaiwater.net/api/v1/thaiwater30/api_service?mid=98&eid={key}",
+      "key_env": "HII_EID_RAIN_HOURLY",
+      "mode": "rows",
+      "id_field": "tele_station_id",
+      "time_field": "rainfall_datetime",
+      "max_age_days": 2
+    },
+    {
+      "name": "hii-rain-daily",
+      "title": "HII telemetry rain since 07:00 / today (api_service mid=97)",
+      "url": "https://api-v3.thaiwater.net/api/v1/thaiwater30/api_service?mid=97&eid={key}",
+      "key_env": "HII_EID_RAIN_DAILY",
+      "mode": "rows",
+      "id_field": "tele_station_id",
+      "time_field": "rainfall_datetime",
+      "max_age_days": 2
+    },
+    {
+      "name": "hii-metadata",
+      "title": "HII telemetry station metadata (api_service mid=105); join rows.tele_station_id = metadata.id",
+      "url": "https://api-v3.thaiwater.net/api/v1/thaiwater30/api_service?mid=105&eid={key}",
+      "key_env": "HII_EID_METADATA",
+      "mode": "reference",
+      "every_hours": 6
+    }
+  ]
+}
