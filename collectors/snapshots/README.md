@@ -37,3 +37,8 @@ python3 tests/test_snapshots.py
 HII_EID_WATERLEVEL=... python3 collectors/snapshots/collect.py --work /tmp/snap --dry-run --only hii-waterlevel
 ```
 `--dry-run` ไม่โหลดหรืออัปโหลด Release เขียนแค่ไฟล์ใน `--work`
+
+## ใช้ในโมเดล
+
+`common/hii_snapshots.py` อ่านไฟล์ใน Release เป็นตารางรายชั่วโมง (เวลาไทย) ให้ Task 2 ใช้คู่กับข้อมูลย้อนหลังรายชั่วโมงเดิม
+`hourly_level()` ระดับน้ำ, `hourly_rain()` ฝนต่อชั่วโมงจากผลต่างของฝนสะสมทุก 10 นาที, `metadata()` ข้อมูลสถานี
