@@ -33,7 +33,7 @@ def log(*a):
     print(*a, flush=True)
 
 
-def fetch(url, tries=3, timeout=60):
+def fetch(url, tries=3, timeout=40):
     last = None
     for k in range(tries):
         try:
@@ -81,7 +81,10 @@ class Store:
         return f"snapshots-{day[:7]}"
 
     def gh(self, *args, check=True):
-        return subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
+        t0 = time.time()
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, check=check, timeout=120)
+        log(f"  gh {args[0]} {args[1]} {args[-1] if args[1] != 'upload' else os.path.basename(args[3])}: rc={r.returncode} {time.time() - t0:.1f}s")
+        return r
 
     def get(self, day, asset):
         path = os.path.join(self.work, asset)
@@ -201,8 +204,11 @@ def main(argv=None):
             report.append((src["name"], f"skipped: fetched only in hours divisible by {every} (Bangkok)"))
             continue
         url = src["url"].replace("{key}", key)
+        t0 = time.time()
         try:
+            log(f"{src['name']}: fetching")
             body = fetch(url)
+            log(f"{src['name']}: answer in {time.time() - t0:.1f}s")
             res = collect_rows(src, body, store, now) if src["mode"] == "rows" else collect_reference(src, body, store, now)
             report.append((src["name"], json.dumps(res, ensure_ascii=False)))
         except Exception as e:  # noqa: BLE001
