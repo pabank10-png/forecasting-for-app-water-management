@@ -16,6 +16,8 @@ on:
 
 permissions:
   contents: write # upload to this repo's Releases
+  actions: read   # "Alert only when it keeps failing" reads the previous runs
+  checks: read
 
 concurrency:
   group: snapshots
@@ -30,6 +32,10 @@ jobs:
         with:
           sparse-checkout: collectors/snapshots
       - name: Fetch and keep new readings
+        id: collect
+        # collect.py already tries each source 3 times. A red run (and an e-mail) only when HII stays down,
+        # see the last step (user, 9 Dec 2026: one HII outage a day was mailing every time).
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           # One secret per source (key_env in sources.json). A source whose secret is missing is skipped.
@@ -40,3 +46,22 @@ jobs:
           ONLY: ${{ inputs.only }}
         run: |
           python3 collectors/snapshots/collect.py --work "$RUNNER_TEMP/snapshots" ${ONLY:+--only "$ONLY"}
+      # Red (and GitHub's failure e-mail) only after 3 failed runs in a row (30 minutes); a single outage is a
+      # warning. A failed run leaves the warning titled source-down, which the next runs look for.
+      - name: Alert only when it keeps failing
+        if: ${{ !cancelled() && steps.collect.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STREAK: 3
+        run: |
+          echo "::warning title=source-down::no source answered this run; the next run tries again"
+          wf="${GITHUB_WORKFLOW_REF%%@*}"; wf="${wf##*/}"
+          n=0
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" -s completed -L $((STREAK - 1)) --json databaseId -q '.[].databaseId'); do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" -q '.jobs[0].id')
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" -q '.[].title' | grep -qx source-down || exit 0
+            n=$((n + 1))
+          done
+          [ "$n" -ge $((STREAK - 1)) ] || exit 0
+          echo "::error::no source answered in $STREAK runs in a row"
+          exit 1

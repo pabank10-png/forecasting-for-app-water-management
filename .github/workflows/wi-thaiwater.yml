@@ -15,13 +15,15 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read # "Alert only when it keeps failing" reads the previous runs
+  checks: read
 
 jobs:
   # Forecast preparation is no longer called from here: cron-job.org starts it hourly at :23 on its own.
   # Calling it here too ran it 3 times an hour and used up the free Actions minutes (12 Nov 2026).
   ingest:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,11 +47,15 @@ jobs:
           # HII official api_service keys (secrets of the public collector repo, 8 Dec 2026); missing = public feed only.
           HII_EID_WATERLEVEL: ${{ secrets.HII_EID_WATERLEVEL }}
           HII_EID_RAIN_HOURLY: ${{ secrets.HII_EID_RAIN_HOURLY }}
+        id: ingest
+        # A red run (and an e-mail) only when a step keeps failing, see the last step (user, 9 Dec 2026).
+        continue-on-error: true
         run: node scripts/ingest-thaiwater.mjs
       - name: Install observation preparation runtime
-        # Snapshot archival errors remain red, but cannot block independent RID collection.
+        # Snapshot archival errors cannot block independent RID collection.
         if: ${{ !cancelled() }}
         id: preparation_runtime
+        continue-on-error: true
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Retain actual one-hour rain from the existing regional bulk feed
         if: ${{ !cancelled() && steps.preparation_runtime.outcome == 'success' }}
@@ -58,7 +64,13 @@ jobs:
           SUPABASE_BACKEND_KEY: ${{ secrets.SUPABASE_BACKEND_KEY }}
           RAIN_MODE: bulk
           RAIN_AUDIT_DIR: ${{ runner.temp }}/hourly-rain-audit
-        run: node_modules/.bin/vite-node scripts/run-hourly-rain-history.mts
+        id: hourly_rain
+        continue-on-error: true
+        # The regional bulk feed sometimes times out (8 Dec 2026); one more try 30 s later.
+        run: |
+          node_modules/.bin/vite-node scripts/run-hourly-rain-history.mts && exit 0
+          echo "first try failed; trying again in 30 s"; sleep 30
+          node_modules/.bin/vite-node scripts/run-hourly-rain-history.mts
       # The previous feed and last readings, kept between runs so each run does not download them from Supabase
       # (~4 MB a run, 48 runs a day, against the 5 GB/month Free-plan egress). Public station data only; a missing
       # or stale cache only means reading Supabase as before.
@@ -77,10 +89,35 @@ jobs:
           SUPABASE_BACKEND_KEY: ${{ secrets.SUPABASE_BACKEND_KEY }}
           THAIWATER_SNAPSHOT_FILE: ${{ runner.temp }}/thaiwater-snapshots.json
           OBSERVATION_STATE_DIR: ${{ runner.temp }}/observation-state
-        run: node_modules/.bin/vite-node scripts/run-prepare-observations.mts
+        continue-on-error: true
+        run: |
+          node_modules/.bin/vite-node scripts/run-prepare-observations.mts && exit 0
+          echo "first try failed; trying again in 30 s"; sleep 30
+          node_modules/.bin/vite-node scripts/run-prepare-observations.mts
       - name: Keep observation state
         if: ${{ !cancelled() && steps.prepare_observations.outcome == 'success' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/observation-state
           key: observation-state-${{ github.run_id }}-${{ github.run_attempt }}
+      # Red (and GitHub's failure e-mail) only after 2 failed runs in a row (1 hour); a single failure is a
+      # warning. A failed run leaves the warning titled source-down, which the next run looks for.
+      - name: Alert only when it keeps failing
+        if: ${{ !cancelled() && (steps.ingest.outcome == 'failure' || steps.preparation_runtime.outcome == 'failure' || steps.hourly_rain.outcome == 'failure' || steps.prepare_observations.outcome == 'failure') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STREAK: 2
+          FAILED: >-
+            ${{ steps.ingest.outcome == 'failure' && 'snapshots ' || '' }}${{ steps.preparation_runtime.outcome == 'failure' && 'npm-ci ' || '' }}${{ steps.hourly_rain.outcome == 'failure' && 'hourly-rain ' || '' }}${{ steps.prepare_observations.outcome == 'failure' && 'observations' || '' }}
+        run: |
+          echo "::warning title=source-down::failed this run: $FAILED; the next run tries again"
+          wf="${GITHUB_WORKFLOW_REF%%@*}"; wf="${wf##*/}"
+          n=0
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" -s completed -L $((STREAK - 1)) --json databaseId -q '.[].databaseId'); do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" -q '.jobs[0].id')
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" -q '.[].title' | grep -qx source-down || exit 0
+            n=$((n + 1))
+          done
+          [ "$n" -ge $((STREAK - 1)) ] || exit 0
+          echo "::error::failed $STREAK runs in a row: $FAILED"
+          exit 1
