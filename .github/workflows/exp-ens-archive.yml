@@ -5,10 +5,17 @@ name: exp-ens-archive
 on:
   schedule:
     - cron: "40 9 * * *"   # 16:40 ICT, after the 00Z ECMWF ENS run is published (~08:40 UTC)
+    # GitHub fires schedules hours late and sometimes skips a day (1 and 9 Dec 2026 missing): two later tries,
+    # each skipped when the day's file is already in the Release.
+    - cron: "40 15 * * *"
+    - cron: "40 21 * * *"
   workflow_dispatch:
     inputs:
       seed_run_id:
         description: "optional: exp-ens-rain run id whose 2024-2026 ECMWF ENS files are kept in the Release once"
+        default: ""
+      ens_init:
+        description: "optional: YYYY-MM-DD of a missed day; keeps that ECMWF ENS 00Z run as ens-<date>-ecmwf.csv.gz (WN2 cannot be backfilled)"
         default: ""
 permissions:
   contents: write
@@ -51,6 +58,10 @@ jobs:
       - name: Today's forecasts
         if: inputs.seed_run_id == ''
         run: |
-          f=ens-$(date -u +%Y-%m-%d).csv.gz
+          if [ -n "${{ inputs.ens_init }}" ]; then f=ens-${{ inputs.ens_init }}-ecmwf.csv.gz; export ENS_INIT="${{ inputs.ens_init }}"
+          else
+            f=ens-$(date -u +%Y-%m-%d).csv.gz
+            if [ "${{ github.event_name }}" = schedule ] && gh release view ens-rain-archive --json assets -q '.assets[].name' | grep -qx "$f"; then echo "$f already kept"; exit 0; fi
+          fi
           (cd experiments/ens_rain && python live_archive.py "$GITHUB_WORKSPACE/$f")
           gh release upload ens-rain-archive "$f" --clobber

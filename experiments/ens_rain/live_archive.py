@@ -14,7 +14,11 @@ import sys
 import time
 import urllib.request
 
+import os
+
 import fetch_ecmwf_ens as E
+
+BACKFILL = os.environ.get("ENS_INIT", "").strip()
 
 DAMS = {k: v for k, v in E.POINTS.items() if k in ("DK", "KY", "NPL", "PS")}
 WN2 = ("https://ensemble-api.open-meteo.com/v1/ensemble?latitude={lat}&longitude={lon}&daily=precipitation_sum"
@@ -23,7 +27,9 @@ WN2 = ("https://ensemble-api.open-meteo.com/v1/ensemble?latitude={lat}&longitude
 
 def ecmwf(rows):
     today = dt.datetime.now(dt.timezone.utc).date()
-    for init in (today, today - dt.timedelta(days=1)):
+    # ENS_INIT=YYYY-MM-DD fetches one past ECMWF run (backfill of a day the late GitHub cron skipped)
+    inits = (dt.date.fromisoformat(BACKFILL),) if BACKFILL else (today, today - dt.timedelta(days=1))
+    for init in inits:
         acc = E.run_init(init)
         if acc and len({m for _, m in acc}) >= 40 and all((s, 1) in acc for s in E.STEPS):
             break
@@ -67,7 +73,8 @@ def wn2(rows):
 
 def main(out):
     rows = []
-    for f in (ecmwf, wn2):
+    # WeatherNext 2 serves only its latest run, so a backfill keeps ECMWF ENS only.
+    for f in ((ecmwf,) if BACKFILL else (ecmwf, wn2)):
         try:
             f(rows)
         except Exception as e:  # noqa: BLE001 - one source failing must not lose the other
