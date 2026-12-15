@@ -15,6 +15,8 @@ on:
 
 permissions:
   contents: read
+  actions: read # "Alert only when it keeps failing" reads the previous runs
+  checks: read
 
 concurrency:
   group: hii-forecast-ingestion
@@ -47,6 +49,9 @@ jobs:
       - id: install
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Prepare and verify TMD forecast grids
+        id: tmd
+        # One source timing out is a warning; the run goes red only when it keeps failing (last step).
+        continue-on-error: true
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_TMD_FORECAST_INGESTION == 'true') }}
         env:
           SUPABASE_URL: ${{ env.SUPABASE_BASE }}
@@ -54,6 +59,8 @@ jobs:
           PROBE_ONLY: ${{ inputs.probe_only }}
         run: node_modules/.bin/vite-node scripts/run-tmd-forecast.mts
       - name: Collect and verify latest HII forecast
+        id: hii
+        continue-on-error: true
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_HII_FORECAST_INGESTION == 'true') }}
         env:
           SUPABASE_URL: ${{ env.SUPABASE_BASE }}
@@ -66,6 +73,8 @@ jobs:
             node_modules/.bin/vite-node scripts/run-hii-forecast.mts
           fi
       - name: Prepare and verify Open-Meteo forecast grids
+        id: openmeteo
+        continue-on-error: true
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_OPENMETEO_FORECAST_INGESTION == 'true') }}
         env:
           SUPABASE_URL: ${{ env.SUPABASE_BASE }}
@@ -73,6 +82,8 @@ jobs:
           PROBE_ONLY: ${{ inputs.probe_only }}
         run: node_modules/.bin/vite-node scripts/run-openmeteo-forecast.mts
       - name: Prepare and verify WeatherNext 3 forecast grids
+        id: wn3
+        continue-on-error: true
         # Skips itself (exit 0) until the GCP_SA_KEY secret exists. BigQuery is queried only when a new
         # 00/06/12/18 UTC run is published (about 0.3 GB per run, inside the free 1 TB/month).
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_TMD_FORECAST_INGESTION == 'true') }}
@@ -83,6 +94,8 @@ jobs:
           PROBE_ONLY: ${{ inputs.probe_only }}
         run: node_modules/.bin/vite-node scripts/run-wn3-forecast.mts
       - name: Prepare WeatherNext 3 map wind
+        id: wn3_wind
+        continue-on-error: true
         # The map's WN3 wind choice: the 00Z/12Z runs only (~2 queries a day, ~1 GB each), own cap 100 GiB a month.
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_OPENMETEO_FORECAST_INGESTION == 'true') }}
         env:
@@ -92,6 +105,8 @@ jobs:
           PROBE_ONLY: ${{ inputs.probe_only }}
         run: node_modules/.bin/vite-node scripts/run-wn3-wind.mts
       - name: Prepare tropical cyclone tracks (WeatherNext 2/3 + IBTrACS)
+        id: cyclones
+        continue-on-error: true
         # Once a day (00 UTC run): WN2 over all of Asia finds storms (~4.4 GB), WN3 only in a box around each
         # storm (~1 GB each, at most 4). Stops itself above 350 GB in a month. Skips until GCP_SA_KEY exists.
         if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.probe_only != true && (github.event_name == 'workflow_dispatch' || vars.ENABLE_TMD_FORECAST_INGESTION == 'true') }}
@@ -101,6 +116,8 @@ jobs:
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: node_modules/.bin/vite-node scripts/run-cyclones.mts
       - name: Prepare cyclone rain layer (WeatherNext 3)
+        id: cyclone_rain
+        continue-on-error: true
         # Once a day (00 UTC run): WN3 1-hour rain over the cyclone view (~2–3 GB). Its own cap: 150 GB a month.
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_TMD_FORECAST_INGESTION == 'true') }}
         env:
@@ -110,6 +127,8 @@ jobs:
           PROBE_ONLY: ${{ inputs.probe_only }}
         run: node_modules/.bin/vite-node scripts/run-cyclone-rain.mts
       - name: Prepare actual rain for cyclone tracking (NASA IMERG)
+        id: imerg
+        continue-on-error: true
         # NASA GIBS IMERG Early 30-min images (public, no key, no BigQuery): last 21 days, hourly, ~6 h behind real time.
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_OPENMETEO_FORECAST_INGESTION == 'true') }}
         env:
@@ -118,6 +137,8 @@ jobs:
           PROBE_ONLY: ${{ inputs.probe_only }}
         run: node_modules/.bin/vite-node scripts/run-imerg-rain.mts
       - name: Prepare ECMWF ensemble cyclone tracks
+        id: ecmwf_tc
+        continue-on-error: true
         # ECMWF open data (free, CC BY 4.0): 51-member tropical-cyclone tracks, 00/12 UTC runs. No BigQuery.
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_OPENMETEO_FORECAST_INGESTION == 'true') }}
         env:
@@ -130,9 +151,32 @@ jobs:
           python3 scripts/ecmwf_tc_tracks.py "$out"
           if [ -f "$out" ]; then node_modules/.bin/vite-node scripts/run-ecmwf-tc.mts "$out"; fi
       - name: Prepare and verify ECMWF map wind
+        id: ecmwf_wind
+        continue-on-error: true
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_OPENMETEO_FORECAST_INGESTION == 'true') }}
         env:
           SUPABASE_URL: ${{ env.SUPABASE_BASE }}
           SUPABASE_BACKEND_KEY: ${{ secrets.SUPABASE_BACKEND_KEY }}
           PROBE_ONLY: ${{ inputs.probe_only }}
         run: node_modules/.bin/vite-node scripts/run-ecmwf-wind.mts
+      # Red (and GitHub's failure e-mail) only after 2 failed runs in a row (2 hours); a single failure, such as a
+      # TMD connect timeout, is a warning titled source-down, which the next run looks for (user, 15 Dec 2026).
+      - name: Alert only when it keeps failing
+        if: ${{ !cancelled() && (steps.tmd.outcome == 'failure' || steps.hii.outcome == 'failure' || steps.openmeteo.outcome == 'failure' || steps.wn3.outcome == 'failure' || steps.wn3_wind.outcome == 'failure' || steps.cyclones.outcome == 'failure' || steps.cyclone_rain.outcome == 'failure' || steps.imerg.outcome == 'failure' || steps.ecmwf_tc.outcome == 'failure' || steps.ecmwf_wind.outcome == 'failure') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STREAK: 2
+          FAILED: >-
+            ${{ steps.tmd.outcome == 'failure' && 'tmd ' || '' }}${{ steps.hii.outcome == 'failure' && 'hii ' || '' }}${{ steps.openmeteo.outcome == 'failure' && 'openmeteo ' || '' }}${{ steps.wn3.outcome == 'failure' && 'wn3 ' || '' }}${{ steps.wn3_wind.outcome == 'failure' && 'wn3_wind ' || '' }}${{ steps.cyclones.outcome == 'failure' && 'cyclones ' || '' }}${{ steps.cyclone_rain.outcome == 'failure' && 'cyclone_rain ' || '' }}${{ steps.imerg.outcome == 'failure' && 'imerg ' || '' }}${{ steps.ecmwf_tc.outcome == 'failure' && 'ecmwf_tc ' || '' }}${{ steps.ecmwf_wind.outcome == 'failure' && 'ecmwf_wind ' || '' }}
+        run: |
+          echo "::warning title=source-down::failed this run: $FAILED; the next run tries again"
+          wf="${GITHUB_WORKFLOW_REF%%@*}"; wf="${wf##*/}"
+          n=0
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" -s completed -L $((STREAK - 1)) --json databaseId -q '.[].databaseId'); do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" -q '.jobs[0].id')
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" -q '.[].title' | grep -qx source-down || exit 0
+            n=$((n + 1))
+          done
+          [ "$n" -ge $((STREAK - 1)) ] || exit 0
+          echo "::error::failed $STREAK runs in a row: $FAILED"
+          exit 1
