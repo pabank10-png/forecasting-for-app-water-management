@@ -17,7 +17,7 @@ def cover_band(score):
     n = backtest origins (points ÷ steps, since steps of one origin move together).
     Without a count it falls back to 0.70–0.90."""
     n, steps = score.get("n"), len(score.get("mae_steps") or []) or 1
-    origins = score.get("cover_origins") or (n / steps if n else None)  # Task 1B: only the calibrated origins count
+    origins = score.get("cover_origins") or (n / steps if n else None)  # calibrated models: only the corrected origins count
     tol = 2 * np.sqrt(TARGET_COVER * (1 - TARGET_COVER) / origins) if origins else 0.10
     return round(TARGET_COVER - tol, 3), round(TARGET_COVER + tol, 3)
 
@@ -80,7 +80,7 @@ def add_sums(results):
             if any(g is None or not g.get("forecast") for g in got):
                 continue
             fc = []
-            for rows in zip(*(g["forecast"] for g in got)):
+            for rows in zip(*(g.get("raw") or g["forecast"] for g in got)):  # before the P10/P90 calibration
                 if any(x["p50"] is None for x in rows):
                     break
                 lo, mid, hi = _sum_rows(rows)
@@ -112,7 +112,9 @@ def scores_from(results):
 
 
 def gate(task, site, scores):
-    """Pass = MAE below the Baseline (climatology) and P10–P90 coverage inside cover_band (about 0.73–0.87)."""
+    """Pass = MAE below the Baseline (climatology). The P10–P90 range is calibrated instead of dropping a model for it
+    (user, 2026-12-23); cover_ok = False marks a model whose range still holds too few or too many actuals
+    (outside cover_band)."""
     sc = scores.get(task, {}).get(site, {})
     base = sc.get(plan.BASELINE[task], {}).get("mae")
     ev = {}
@@ -121,8 +123,9 @@ def gate(task, site, scores):
             ev[name] = {"mae": s["mae"], "coverage": s["coverage"], "pass": None, "skill": 0.0}
             continue
         lo, hi = cover_band(s)
-        ok = base is not None and s["mae"] is not None and s["mae"] < base and lo <= (s["coverage"] or 0) <= hi
-        ev[name] = {"mae": s["mae"], "coverage": s["coverage"], "cover_band": [lo, hi], "pass": bool(ok),
+        ok = base is not None and s["mae"] is not None and s["mae"] < base
+        ev[name] = {"mae": s["mae"], "coverage": s["coverage"], "cover_band": [lo, hi],
+                    "cover_ok": bool(lo <= (s["coverage"] or 0) <= hi), "pass": bool(ok),
                     "skill": None if not base or s["mae"] is None else round(1 - s["mae"] / base, 4)}
         if s.get("coverage_raw") is not None:  # before the P10/P90 calibration
             ev[name]["coverage_raw"] = s["coverage_raw"]
@@ -496,7 +499,7 @@ def history(task, site):
 def summarise(results, kind, previous_summary):
     """Everything the HQ needs, one JSON object."""
     prev = (previous_summary or {}) if kind != "monthly" else {}
-    # Task 1B P10/P90 first: the gate, the finals and the heavy-rain switch all use the calibrated ranges
+    # P10/P90 first: the scores, the finals and the heavy-rain switch all use the calibrated ranges
     calibration = calibrate.apply(results, None if kind == "monthly" else prev.get("calibration") or {})
     scores = scores_from(results) if kind == "monthly" else prev.get("scores", {})
     out = {"kind": kind, "scores": scores, "calibration": calibration, "choice": {}, "tasks": {},
@@ -511,7 +514,8 @@ def summarise(results, kind, previous_summary):
                           **({"source_scores": r["sites"][site]["source_scores"]}
                              if "source_scores" in r["sites"][site] else {}),
                           **({"note": r["sites"][site]["note"]} if "note" in r["sites"][site] else {}),
-                          **({"calibrated": True} if r["sites"][site].get("calibrated") else {})}
+                          **({"calibrated": True} if r["sites"][site].get("calibrated") else {}),
+                          **({"raw": r["sites"][site]["raw"]} if "raw" in r["sites"][site] else {})}
                       for m, r in results.items() if r["task"] == task and site in r["sites"]}
             fin = final_forecast(task, site, results, choice)
             if task == plan.T1:

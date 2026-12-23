@@ -34,10 +34,11 @@ assert abs(sum(c["weights"].values()) - 1) < 1e-9
 
 assert finish.cover_band({"n": 360, "mae_steps": [1, 2, 3]}) == (0.727, 0.873)  # 120 origins
 assert finish.cover_band({}) == (0.7, 0.9)
-results[A]["sites"]["THREE"]["score"].update(n=120, coverage=0.95)  # too wide fails too
-assert not finish.gate(T, "THREE", finish.scores_from(results))[A]["pass"]
+results[A]["sites"]["THREE"]["score"].update(n=120, coverage=0.95)  # too wide: marked, but the MAE alone decides
+got = finish.gate(T, "THREE", finish.scores_from(results))[A]
+assert got["pass"] and not got["cover_ok"], got
 results[A]["sites"]["THREE"]["score"]["coverage"] = 0.8
-results[B]["sites"]["THREE"]["score"]["coverage"] = 0.5  # B now fails the coverage rule
+results[B]["sites"]["THREE"]["score"]["mae"] = 11.0  # B is now worse than the Baseline
 ev = finish.gate(T, "THREE", finish.scores_from(results))
 c = finish.combine(T, "THREE", results, ev, "monthly", None)
 assert c["champion"] == A and c["weights"] == {A: 1.0}, c
@@ -365,3 +366,38 @@ assert day[L1B]["sites"]["DK"]["forecast"] == got["forecast"] and day[L1B]["site
 calibrate.apply(day, cals)  # as a reused forecast: unchanged
 assert day[L1B]["sites"]["DK"]["forecast"] == got["forecast"]
 print("1B calibration ok")
+
+# Task 1 calibration: only where it makes the range better; '+sum' adds the uncorrected parts, then gets its own
+mkeys = [f"{d.date()}|{s}" for d in pd.date_range("2016-01-31", periods=130, freq="ME") for s in range(1, 13)]
+mact = (10 + rng.normal(0, 1, len(mkeys))).tolist()
+mbt = lambda half: {"key": mkeys, "actual": mact, "p10": [10 - half] * len(mkeys), "p50": [10.0] * len(mkeys),
+                    "p90": [10 + half] * len(mkeys)}
+new_bt, cal, sc = calibrate.backtest(mbt(0.3), T)
+assert abs(sc["coverage"] - 0.8) < 0.08 and sc["cover_origins"] == 130 - 48, sc
+assert new_bt["p10"][:48 * 12] == mbt(0.3)["p10"][:48 * 12]  # first 4 years stay as they were
+cut = 100 * 12  # origins from no. 100 on: their outcomes must not reach the origins before
+later = {**mbt(0.3), "actual": mact[:cut] + [50.0] * (len(mact) - cut)}
+assert calibrate.backtest(later, T)[0]["p90"][:88 * 12] == new_bt["p90"][:88 * 12]
+assert calibrate.backtest(mbt(1.2816), T) is None  # already an 80% range: left alone
+short = lambda b: {q: [x for k, x in zip(b["key"], v) if int(k.split("|")[1]) <= 3] for q, v in b.items()}
+fc12 = [{"step": i, "date": f"2027-{i:02d}-28", "p10": 9.7, "p50": 10.0, "p90": 10.3} for i in range(1, 13)]
+site_ = lambda: {"forecast": copy.deepcopy(fc12), "bt12": mbt(0.3), "bt": short(mbt(0.3)),
+                 "score": {"mae": 0.8, "coverage": 0.24, "n": 390, "mae_steps": [0.8] * 3}}
+month = {A: {"model": A, "task": T, "agent": "ml", "kind": "monthly", "errors": {},
+             "sites": {p: site_() for p in ("DK", "KY", "NPL")}}}
+finish.add_sums(month)
+plain = copy.deepcopy(month[A + plan.SUM]["sites"]["THREE"]["forecast"])
+cals = calibrate.apply(month)
+dk, total = month[A]["sites"]["DK"], month[A + plan.SUM]["sites"]["THREE"]
+assert dk["calibrated"] and dk["forecast"][0]["p90"] > 10.8 and dk["raw"] == fc12 and dk["forecast"][0]["p50"] == 10.0
+assert len(dk["bt"]["key"]) == 390 and dk["bt"]["p90"][-1] == [x for k, x in zip(mkeys, dk["bt12"]["p90"]) if k.endswith("|3")][-1]
+# a daily run that reuses the parts rebuilds the same sum
+daily_ = {A: {"model": A, "task": T, "agent": "ml", "kind": "daily", "errors": {}, "sites": {
+    p: {k: copy.deepcopy(v) for k, v in month[A]["sites"][p].items() if k in ("forecast", "raw", "calibrated")}
+    for p in ("DK", "KY", "NPL")}}}
+finish.add_sums(daily_)
+assert daily_[A + plan.SUM]["sites"]["THREE"]["forecast"] == plain
+calibrate.apply(daily_, cals)
+assert daily_[A + plan.SUM]["sites"]["THREE"]["forecast"] == total["forecast"]
+assert daily_[A]["sites"]["DK"]["forecast"] == dk["forecast"]
+print("monthly calibration ok")
