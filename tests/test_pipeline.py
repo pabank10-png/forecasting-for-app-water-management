@@ -401,3 +401,25 @@ calibrate.apply(daily_, cals)
 assert daily_[A + plan.SUM]["sites"]["THREE"]["forecast"] == total["forecast"]
 assert daily_[A]["sites"]["DK"]["forecast"] == dk["forecast"]
 print("monthly calibration ok")
+
+# PS has no dam rain: its rain models get the catchment rain before the station rain starts, live and in the backtest
+import common.data as _cd  # noqa: E402
+import common.daily_rain as _dr  # noqa: E402
+from pipeline import runner as _rn  # noqa: E402
+_keep = _cd.daily_frame, _dr.daily_rain, _rn.data_prep.daily
+_days = pd.date_range("2024-01-01", periods=60)
+_bare = pd.DataFrame({"date": _days, "y": 1.0, "rain": np.nan})
+_live = _bare.assign(rain=[np.nan] * 40 + [5.0] * 20)
+try:
+    _cd.daily_frame = lambda s: _bare.copy()
+    _rn.data_prep.daily = lambda s: _live.copy()
+    _dr.daily_rain = lambda s: pd.Series(2.0, index=_days)
+    for got in (_rn.live_daily("PS", True), _rn.daily_frame_for_backtest("PS", True)[0]):
+        assert got["rain"].tolist() == [2.0] * 40 + [5.0] * 20
+    assert _rn.live_daily("PS", False)["rain"].isna().sum() == 40  # models without rain: unchanged
+    def _down(s): raise OSError
+    _dr.daily_rain = _down
+    assert _rn.live_daily("PS", True)["rain"].isna().sum() == 40 and _rn.daily_frame_for_backtest("PS", True)[0] is None
+finally:
+    _cd.daily_frame, _dr.daily_rain, _rn.data_prep.daily = _keep
+print("PS rain fill ok")

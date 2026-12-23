@@ -202,9 +202,9 @@ def source_backtest(mod, kw, df, archive, h):
 
 def daily_site(name, site, kind, source_mae=None):
     mod, kw, h = load(plan.folder(name)), plan.kwargs(name), plan.HORIZON[(kind, plan.T1B)]
-    df = data_prep.daily(site)
-    first = df["date"].iloc[-1] + pd.Timedelta(days=1)
     rain = name in plan.RAIN_MODELS
+    df = live_daily(site, rain)
+    first = df["date"].iloc[-1] + pd.Timedelta(days=1)
     futures = data_prep.forecast_rain(site, first, h) if rain else {}
     cur = data_prep.with_forecast_row(df)
     m = mod.Model(**kw).fit(df)
@@ -249,24 +249,39 @@ def daily_site(name, site, kind, source_mae=None):
     return out
 
 
+def live_daily(site, rain):
+    """The daily rows a live model learns from: as in the backtest, a rain model at a reservoir without dam rain (PS)
+    gets the catchment rain before its station rain starts (May 2024); it read those years as 0 mm before."""
+    from common.data import daily_frame
+    df = data_prep.daily(site)
+    if rain and daily_frame(site)["rain"].notna().sum() <= 1500:
+        try:
+            from common.daily_rain import daily_rain
+            df["rain"] = df["rain"].fillna(df["date"].map(daily_rain(site)))
+        except Exception as e:  # noqa: BLE001 - without ERA5 the model learns from the station years only
+            print(f"daily rain of {site} not filled ({type(e).__name__})", flush=True)
+    return df
+
+
 def daily_frame_for_backtest(site, rain):
     """Daily rows to the last recorded inflow, the forecast rain being the observed rain. Rain: the dam gauges to
     Sep 2020, then the station rain the live runs use (data_prep.daily, from 2024), and the days between filled
     with the catchment rain of common.daily_rain (district month totals spread with the ERA5 daily pattern).
-    A reservoir without dam rain (PS) is tested on its RID record instead, by the models that need no rain."""
+    A reservoir without dam rain (PS): the catchment rain fills every year before the station rain (May 2024); models
+    that need no rain are tested on its RID record."""
     from common.data import daily_frame
     gauged = daily_frame(site)["rain"].notna().sum() > 1500
-    if not gauged and rain:
-        return None, None
-    df = data_prep.daily(site) if gauged else daily_frame(site)
+    df = data_prep.daily(site) if gauged or rain else daily_frame(site)
     df = df.iloc[:df["y"].last_valid_index() + 1].reset_index(drop=True)
-    if gauged:
-        gap = df["rain"].isna() & (df["date"] > D_RAIN_END)
+    if gauged or rain:
+        gap = df["rain"].isna() & (df["date"] > D_RAIN_END if gauged else True)
         try:
             from common.daily_rain import daily_rain
             df.loc[gap, "rain"] = df.loc[gap, "date"].map(daily_rain(site)).to_numpy()
         except Exception as e:  # noqa: BLE001 - without ERA5 keep the gauge years only, as before
             print(f"daily backtest {site}: rain fill failed ({type(e).__name__}), test to Sep 2020", flush=True)
+            if not gauged:
+                return None, None
             df = df[df["date"] <= D_RAIN_END].reset_index(drop=True)
     return df, str(df["date"].iloc[-8])[:10]
 
