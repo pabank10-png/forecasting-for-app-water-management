@@ -6,7 +6,7 @@ from common import ensemble
 from common.registry import load
 from common.metrics import mae
 
-from . import data_prep, plan
+from . import calibrate, data_prep, plan
 
 LAMBDA, MARGIN = 0.5, 0.02
 TARGET_COVER = 0.80  # P10–P90 should hold 80% of actual values
@@ -17,7 +17,8 @@ def cover_band(score):
     n = backtest origins (points ÷ steps, since steps of one origin move together).
     Without a count it falls back to 0.70–0.90."""
     n, steps = score.get("n"), len(score.get("mae_steps") or []) or 1
-    tol = 2 * np.sqrt(TARGET_COVER * (1 - TARGET_COVER) / (n / steps)) if n else 0.10
+    origins = score.get("cover_origins") or (n / steps if n else None)  # Task 1B: only the calibrated origins count
+    tol = 2 * np.sqrt(TARGET_COVER * (1 - TARGET_COVER) / origins) if origins else 0.10
     return round(TARGET_COVER - tol, 3), round(TARGET_COVER + tol, 3)
 
 
@@ -123,6 +124,8 @@ def gate(task, site, scores):
         ok = base is not None and s["mae"] is not None and s["mae"] < base and lo <= (s["coverage"] or 0) <= hi
         ev[name] = {"mae": s["mae"], "coverage": s["coverage"], "cover_band": [lo, hi], "pass": bool(ok),
                     "skill": None if not base or s["mae"] is None else round(1 - s["mae"] / base, 4)}
+        if s.get("coverage_raw") is not None:  # before the P10/P90 calibration
+            ev[name]["coverage_raw"] = s["coverage_raw"]
     return ev
 
 
@@ -493,8 +496,10 @@ def history(task, site):
 def summarise(results, kind, previous_summary):
     """Everything the HQ needs, one JSON object."""
     prev = (previous_summary or {}) if kind != "monthly" else {}
+    # Task 1B P10/P90 first: the gate, the finals and the heavy-rain switch all use the calibrated ranges
+    calibration = calibrate.apply(results, None if kind == "monthly" else prev.get("calibration") or {})
     scores = scores_from(results) if kind == "monthly" else prev.get("scores", {})
-    out = {"kind": kind, "scores": scores, "choice": {}, "tasks": {},
+    out = {"kind": kind, "scores": scores, "calibration": calibration, "choice": {}, "tasks": {},
            "scores_from": "this run" if kind == "monthly" else prev.get("scores_run")}
     for task in (plan.T1, plan.T1B):
         for site in plan.summary_sites(task):
@@ -505,7 +510,8 @@ def summarise(results, kind, previous_summary):
                           **({"by_source": r["sites"][site]["by_source"]} if "by_source" in r["sites"][site] else {}),
                           **({"source_scores": r["sites"][site]["source_scores"]}
                              if "source_scores" in r["sites"][site] else {}),
-                          **({"note": r["sites"][site]["note"]} if "note" in r["sites"][site] else {})}
+                          **({"note": r["sites"][site]["note"]} if "note" in r["sites"][site] else {}),
+                          **({"calibrated": True} if r["sites"][site].get("calibrated") else {})}
                       for m, r in results.items() if r["task"] == task and site in r["sites"]}
             fin = final_forecast(task, site, results, choice)
             if task == plan.T1:

@@ -333,3 +333,35 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             os.environ["FORECAST_DATA_DIR"] = _env
 print("fresh ok")
+
+# Task 1B P10-P90 calibration: actual = P50 + N(0, 1) with a range of +-0.3 (far too narrow) is widened to hold ~80%,
+# the P50 stays, only the past is used, and a forecast that was already calibrated is not corrected twice
+import copy  # noqa: E402
+import numpy as np  # noqa: E402
+from pipeline import calibrate  # noqa: E402
+rng = np.random.default_rng(0)
+orig = pd.date_range("2016-01-01", periods=800, freq="5D")
+keys = [f"{d.date()}|{s}" for d in orig for s in range(1, 8)]
+act = (10 + rng.normal(0, 1, len(keys))).tolist()
+narrow = {"key": keys, "actual": act, "p10": [9.7] * len(keys), "p50": [10.0] * len(keys), "p90": [10.3] * len(keys)}
+new_bt, cal, sc = calibrate.backtest(narrow)
+assert abs(sc["coverage"] - 0.8) < 0.03 and new_bt["p50"] == narrow["p50"], sc
+assert 0.8 < cal["hi"]["1"] < 1.2 and 0.8 < cal["lo"]["7"] < 1.2, cal
+later = {**narrow, "actual": act[:-7 * 200] + [50.0] * (7 * 200)}  # changing the future must not change the past
+assert calibrate.backtest(later)[0]["p90"][:7 * 500] == new_bt["p90"][:7 * 500]
+assert calibrate.backtest({k: v[:7 * 50] for k, v in narrow.items()}) is None  # under a year of origins
+L1B = f"{plan.T1B}/06_lstm_seq2seq"
+fc7 = [{"step": i, "date": f"2026-12-{i:02d}", "p10": 0.1, "p50": 0.2, "p90": 0.3} for i in range(1, 8)]
+one = {L1B: {"model": L1B, "task": plan.T1B, "sites": {"DK": {"forecast": copy.deepcopy(fc7), "bt": narrow,
+                                                              "score": {"mae": 0.8, "coverage": 0.24, "n": 5600,
+                                                                        "mae_steps": [0.8] * 7}}}}}
+cals = calibrate.apply(one)
+got = one[L1B]["sites"]["DK"]
+assert got["forecast"][0]["p10"] == 0.0 and got["forecast"][0]["p90"] > 1.0 and got["forecast"][0]["p50"] == 0.2
+assert got["score"]["coverage_raw"] == 0.24 and got["score"]["mae"] == 0.8
+day = {L1B: {"task": plan.T1B, "sites": {"DK": {"forecast": copy.deepcopy(fc7)}, "KY": {"forecast": copy.deepcopy(fc7)}}}}
+assert calibrate.apply(day, cals)[L1B] == {"DK": cals[L1B]["DK"]}  # daily: the monthly correction
+assert day[L1B]["sites"]["DK"]["forecast"] == got["forecast"] and day[L1B]["sites"]["KY"]["forecast"] == fc7
+calibrate.apply(day, cals)  # as a reused forecast: unchanged
+assert day[L1B]["sites"]["DK"]["forecast"] == got["forecast"]
+print("1B calibration ok")
