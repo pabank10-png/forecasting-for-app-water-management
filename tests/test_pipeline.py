@@ -365,7 +365,7 @@ assert calibrate.apply(day, cals)[L1B] == {"DK": cals[L1B]["DK"]}  # daily: the 
 assert day[L1B]["sites"]["DK"]["forecast"] == got["forecast"] and day[L1B]["sites"]["KY"]["forecast"] == fc7
 calibrate.apply(day, cals)  # as a reused forecast: unchanged
 assert day[L1B]["sites"]["DK"]["forecast"] == got["forecast"]
-assert calibrate._shift(0.0, 0.01, 0.05, -0.5, -0.5) == (0.005, 0.03)  # a dry-season range is halved at most, never gone
+assert np.allclose(calibrate._shift(0.0, 0.01, 0.05, -0.5, -0.5), (0.005, 0.03))  # a dry-season range is halved at most, never gone
 assert calibrate._shift(1.0, 5.0, 9.0, -0.5, 0.5) == (1.5, 9.5)
 print("1B calibration ok")
 
