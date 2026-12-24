@@ -27,6 +27,7 @@ SIDE = 0.90  # each side holds 90% of the actuals, so P10-P90 holds 80%
 MIN_ORIGINS = {plan.T1B: 73, plan.T1: 48}
 POOL = {plan.T1B: 0, plan.T1: 1}  # Task 1: a step also learns from the steps next to it
 ONLY_IF_BETTER = {plan.T1}
+KEEP = 0.5  # backtest 2017-2026: same coverage and interval score as no limit, and P90 = P50 almost never happens
 
 
 def _q(s):
@@ -36,7 +37,9 @@ def _q(s):
 
 
 def _shift(p10, p50, p90, lo, hi):
-    """Corrected (P10, P90), kept around the P50 and not below zero."""
+    """Corrected (P10, P90), kept around the P50 and not below zero. A side is narrowed by at most KEEP of its own
+    width: one amount for the whole year took all of a dry-season range (PS, Dec 2026: P90 = P50)."""
+    lo, hi = max(lo, -KEEP * max(p50 - p10, 0.0)), max(hi, -KEEP * max(p90 - p50, 0.0))
     return max(0.0, min(p10 - lo, p50)), max(p90 + hi, p50)
 
 
